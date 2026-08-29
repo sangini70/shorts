@@ -349,6 +349,9 @@ createVideoButton.addEventListener('click', async () => {
   if (selectedSubtitleFile) {
     stages.push(['자막 Burn-in 중', '선택한 SRT 자막을 영상에 표시하는 중입니다.', 91]);
   }
+  if (selectedBgmFile) {
+    stages.push(['BGM 믹싱 중', '선택한 배경음악을 성우 음성과 믹싱하는 중입니다.', 94]);
+  }
   let stageIndex = 0;
   const stageTimer = setInterval(() => {
     const [status, message, percent] = stages[stageIndex % stages.length];
@@ -361,6 +364,7 @@ createVideoButton.addEventListener('click', async () => {
     selectedImages.forEach((image) => formData.append('images', image.file, image.file.name));
     formData.append('narration', selectedAudioFile, selectedAudioFile.name);
     if (selectedSubtitleFile) formData.append('subtitle', selectedSubtitleFile, selectedSubtitleFile.name);
+    if (selectedBgmFile) formData.append('bgm', selectedBgmFile, selectedBgmFile.name);
     const response = await fetch('/api/render/slideshow', { method: 'POST', body: formData });
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.error || '영상 생성에 실패했습니다.');

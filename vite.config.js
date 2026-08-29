@@ -194,13 +194,14 @@ function runFfprobeDuration(audioPath) {
   });
 }
 
-function runFfmpegSlideshow(inputPaths, audioPath, outputPath, durations, audioDuration, subtitleFilename, workingDirectory) {
+function runFfmpegSlideshow(inputPaths, audioPath, bgmPath, outputPath, durations, audioDuration, subtitleFilename, workingDirectory) {
   return new Promise((resolve, reject) => {
     const args = ['-y'];
     inputPaths.forEach((inputPath) => {
       args.push('-loop', '1', '-framerate', '30', '-i', inputPath);
     });
     args.push('-i', audioPath);
+    if (bgmPath) args.push('-stream_loop', '-1', '-i', bgmPath);
 
     const motionFilters = ['zoom-in', 'pan-left', 'zoom-out', 'pan-right'];
     const filters = inputPaths.map((_, index) => {
@@ -225,10 +226,16 @@ function runFfmpegSlideshow(inputPaths, audioPath, outputPath, durations, audioD
       filters.push(`[joined]subtitles=filename='${subtitleFilename}':force_style='FontName=Gmarket Sans TTF Bold,FontSize=18,Alignment=2,MarginV=90,Outline=3,OutlineColour=&H00000000,PrimaryColour=&H00FFFFFF'[vout]`);
     }
 
+    const audioMap = bgmPath ? '[aout]' : `${inputPaths.length}:a:0`;
+    if (bgmPath) {
+      const bgmInputIndex = inputPaths.length + 1;
+      filters.push(`[${bgmInputIndex}:a]volume=0.10[bgm];[${inputPaths.length}:a][bgm]amix=inputs=2:duration=first:dropout_transition=0[aout]`);
+    }
+
     args.push(
       '-filter_complex', `${filters.join(';')}`,
       '-map', '[vout]',
-      '-map', `${inputPaths.length}:a:0`,
+      '-map', audioMap,
       '-t', audioDuration.toFixed(6),
       '-r', '30',
       '-c:v', 'libx264',
@@ -306,11 +313,14 @@ async function renderSlideshowMiddleware(req, res) {
     const imageParts = parts.filter((part) => part.fieldName === 'images');
     const narrationPart = parts.find((part) => part.fieldName === 'narration');
     const subtitlePart = parts.find((part) => part.fieldName === 'subtitle');
+    const bgmPart = parts.find((part) => part.fieldName === 'bgm');
     if (!imageParts.length) throw new Error('이미지를 한 장 이상 선택해 주세요.');
     if (!narrationPart?.file?.length) throw new Error('성우 음성 파일을 선택해 주세요.');
     if (!supportedImageExtensions.test(imageParts[0].filename)) throw new Error('JPG, JPEG, PNG, WEBP 이미지만 사용할 수 있습니다.');
     if (!/\.(wav|mp3)$/i.test(narrationPart.filename)) throw new Error('성우 음성은 WAV 또는 MP3 파일만 사용할 수 있습니다.');
     if (subtitlePart?.file?.length && !/\.srt$/i.test(subtitlePart.filename)) throw new Error('자막은 SRT 파일만 사용할 수 있습니다.');
+
+    if (bgmPart?.file?.length && !/\.(wav|mp3)$/i.test(bgmPart.filename)) throw new Error('BGM은 WAV 또는 MP3 파일만 사용할 수 있습니다.');
 
     const token = randomUUID();
     workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shorts-step9-'));
@@ -322,10 +332,14 @@ async function renderSlideshowMiddleware(req, res) {
       imagePaths.push(imagePath);
     }
     const audioPath = path.join(workDir, `input-narration-${token}${path.extname(narrationPart.filename).toLowerCase()}`);
+    const bgmPath = bgmPart?.file?.length
+      ? path.join(workDir, `input-bgm-${token}${path.extname(bgmPart.filename).toLowerCase()}`)
+      : null;
     const outputPath = path.join(workDir, `output-${token}.mp4`);
     const subtitleFilename = subtitlePart?.file?.length ? `input-subtitle-${token}.srt` : null;
     const subtitlePath = subtitleFilename ? path.join(workDir, subtitleFilename) : null;
     await fs.writeFile(audioPath, narrationPart.file);
+    if (bgmPath) await fs.writeFile(bgmPath, bgmPart.file);
     if (subtitlePath) await fs.writeFile(subtitlePath, subtitlePart.file);
 
     const audioDuration = await runFfprobeDuration(audioPath);
@@ -333,8 +347,8 @@ async function renderSlideshowMiddleware(req, res) {
     const durations = imagePaths.map((_, index) => index === imagePaths.length - 1
       ? audioDuration - baseDuration * (imagePaths.length - 1)
       : baseDuration);
-    await runFfmpegSlideshow(imagePaths, audioPath, outputPath, durations, audioDuration, subtitleFilename, workDir);
-    await Promise.all([...imagePaths, audioPath, ...(subtitlePath ? [subtitlePath] : [])].map((filePath) => fs.rm(filePath, { force: true })));
+    await runFfmpegSlideshow(imagePaths, audioPath, bgmPath, outputPath, durations, audioDuration, subtitleFilename, workDir);
+    await Promise.all([...imagePaths, audioPath, ...(bgmPath ? [bgmPath] : []), ...(subtitlePath ? [subtitlePath] : [])].map((filePath) => fs.rm(filePath, { force: true })));
 
     generatedVideos.set(token, { outputPath });
     setTimeout(async () => {
@@ -343,7 +357,7 @@ async function renderSlideshowMiddleware(req, res) {
       if (generated) await fs.rm(path.dirname(generated.outputPath), { recursive: true, force: true });
     }, 60 * 60 * 1000).unref();
 
-    sendJson(res, 200, { ok: true, audioDuration, durations, subtitleUsed: Boolean(subtitlePath), videoUrl: `/api/render/result/${token}` });
+    sendJson(res, 200, { ok: true, audioDuration, durations, subtitleUsed: Boolean(subtitlePath), bgmUsed: Boolean(bgmPath), videoUrl: `/api/render/result/${token}` });
   } catch (error) {
     if (workDir) await fs.rm(workDir, { recursive: true, force: true });
     sendJson(res, 400, { ok: false, error: error.message });
